@@ -1,0 +1,72 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFile,readdir} from 'node:fs/promises'
+import {PGlite} from '@electric-sql/pglite'
+import {pg_trgm} from '@electric-sql/pglite/contrib/pg_trgm'
+
+test('migrações, permissões, fluxo e indicadores',async()=>{
+ const db=new PGlite({extensions:{pg_trgm}})
+ try{
+  await db.exec(`
+   create role anon;create role authenticated;create schema auth;create schema storage;create schema extensions;
+   grant usage on schema auth,storage to authenticated;
+   create table auth.users(id uuid primary key);
+   create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
+   create table storage.buckets(id text primary key,name text,public boolean,file_size_limit int,allowed_mime_types text[]);
+   create table storage.objects(id int generated always as identity,name text,bucket_id text);
+   alter table storage.objects enable row level security;
+   grant select,insert on storage.objects to authenticated;
+   create function storage.foldername(text) returns text[] language sql as $$select string_to_array($1,'/')$$;
+   create publication supabase_realtime;
+  `)
+  for(const name of (await readdir('supabase/migrations')).sort())await db.exec(await readFile('supabase/migrations/'+name,'utf8'))
+  const admin='00000000-0000-0000-0000-000000000001', reader='00000000-0000-0000-0000-000000000002', inactive='00000000-0000-0000-0000-000000000003'
+  await db.exec(`insert into auth.users values('${admin}'),('${reader}'),('${inactive}');
+   insert into profiles(id,full_name,role,active) values('${admin}','Administrador','ADMINISTRADOR',true),('${reader}','Consulta','CONSULTA',true),('${inactive}','Inativo','PCP',false);
+   insert into storage.objects(name,bucket_id) values('${admin}/op.pdf','ecosimple-orders');
+   set role authenticated;set request.jwt.claim.sub='${admin}';`)
+  const row={op_number:'000001',pedido:'00009999',cliente:'Microdata',artigo:'A-1',sit:'002',cor:'0001',metros:10.5,delivery_date:'2099-01-01',source_page:1,source_region:1}
+  const imported=await db.query('select eco_confirm_import($1,$2,$3,$4,$5) result',['op.pdf','a'.repeat(64),admin+'/op.pdf',JSON.stringify([row,row,{...row,op_number:'X'},{...row,op_number:'000002'}]),4])
+  assert.deepEqual(imported.rows[0].result.map(r=>r.status),['criada','duplicada','erro','criada'])
+  const id=(await db.query("select id from production_orders where op_number='000001'")).rows[0].id
+  let version=1
+  const action=(name,data,v=version)=>db.query('select eco_action($1,$2,$3,$4)',[id,v,name,JSON.stringify(data)])
+  const ok=async(name,data)=>{await db.query('select eco_action($1,$2,$3,$4)',[id,version,name,JSON.stringify(data)]);version++}
+  const move=(stage,reason)=>ok('move',{stage,reason})
+  await db.exec(`set request.jwt.claim.sub='${reader}'`)
+  await assert.rejects(action('move',{stage:'SEPARAÇÃO'}),/Sem permissão/)
+  await assert.rejects(db.exec("update production_orders set current_stage='SEPARAÇÃO'"),/permission denied/)
+  await assert.rejects(db.exec("update profiles set role='ADMINISTRADOR'"),/permission denied/)
+  await db.exec(`set request.jwt.claim.sub='${inactive}'`)
+  assert.equal((await db.query('select * from production_orders')).rows.length,0)
+  assert.equal((await db.query('select * from storage.objects')).rows.length,0)
+  await assert.rejects(action('start',{}),/Acesso não autorizado/)
+  await db.exec(`set request.jwt.claim.sub='${admin}'`)
+  await move('SEPARAÇÃO')
+  assert.equal((await db.query('select operational_status from production_orders where id=$1',[id])).rows[0].operational_status,'EM_PROCESSO')
+  await assert.rejects(action('move',{stage:'ENGRUPAGEM'},1),/atualizada/)
+  await move('ENGRUPAGEM')
+  await assert.rejects(action('move',{stage:'PUXAR'}),/Inicie/)
+  for(let i=0;i<2;i++){await move('SEPARAÇÃO','Revisar');await move('ENGRUPAGEM')}
+  for(const stage of ['PUXAR','PRODUÇÃO','SALA DE PANO']){await ok('start',{});await move(stage)}
+  await assert.rejects(action('start',{}),/Selecione/)
+  await ok('start',{finishing:'COM'})
+  await assert.rejects(action('move',{stage:'EXPEDIÇÃO'}),/Transição inválida/)
+  await move('ACABAMENTO EXTERNO')
+  await ok('external',{supplier:'Fornecedor',expected:'2026-01-01'})
+  await ok('start',{})
+  await ok('external',{supplier:'Fornecedor',returned:'2026-11-13'})
+  await move('REVISÃO');await ok('start',{});await move('EXPEDIÇÃO')
+  await ok('observe',{text:'Registrada'})
+  const orders=(await db.query("select eco_orders('{\"search\":\"000001\"}') result")).rows[0].result
+  assert.equal(orders.total,1);assert.equal(orders.rows[0].observation_count,1);assert.equal(orders.rows[0].rework_count,2)
+  const stats=(await db.query('select eco_indicators(null,null) result')).rows[0].result
+  assert.equal(stats.summary.Concluídas,1);assert.equal(stats.summary['Metros concluídos'],10.5)
+  assert.equal(stats.summary['Conclusão no prazo (%)'],100)
+  await move('SALA DE PANO','Reabrir para inspeção')
+  await ok('start',{finishing:'SEM'});await move('EXPEDIÇÃO')
+  const cycles=await db.query("select count(*) total from order_stage_cycles where order_id=$1 and stage='SEPARAÇÃO'",[id])
+  assert.equal(Number(cycles.rows[0].total),3)
+ }finally{await db.close()}
+})
+

@@ -1,0 +1,8 @@
+project_id = "ecosimple-kanban"
+[auth]
+site_url = "https://pcpnovick.github.io/kanban/"
+additional_redirect_urls = ["http://localhost:5173/kanban/", "http://127.0.0.1:5173/kanban/"]
+enable_signup = false
+
+[functions.ecosimple-admin]
+verify_jwt = false
