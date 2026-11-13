@@ -21,6 +21,7 @@ const logo=import.meta.env.BASE_URL+'ECOSIMPLE.png'
 const client=db
 
 function App(){
+ const [recovering,setRecovering]=useState(/(?:^|[&#])type=(recovery|invite)(?:&|$)/.test(location.hash))
  const [session,setSession]=useState<Session|null>(null)
  const [checking,setChecking]=useState(Boolean(client))
  const [profile,setProfile]=useState<Profile|null>(null)
@@ -43,7 +44,7 @@ function App(){
  const sensors=useSensors(useSensor(PointerSensor,{activationConstraint:{distance:7}}))
  useEffect(()=>{
   if(!client) return
-  const {data:{subscription}}=client.auth.onAuthStateChange((_event,next)=>{setSession(next);setChecking(false)})
+  const {data:{subscription}}=client.auth.onAuthStateChange((event,next)=>{if(event==='PASSWORD_RECOVERY')setRecovering(true);setSession(next);setChecking(false)})
   return ()=>subscription.unsubscribe()
  },[])
  useEffect(()=>{
@@ -113,6 +114,7 @@ function App(){
   setProfile(null);go('Kanban')
  }
  if(checking)return <div className="login"><p>Verificando sessão…</p></div>
+ if(recovering)return <Login recovery onSaved={()=>{history.replaceState(null,'',location.pathname);setRecovering(false)}}/> 
  if(!session)return <Login/>
  if(!profile?.active)return <div className="login"><div className="login-panel"><img src={logo} alt="EcoSimple"/><h1>Acesso ao Kanban</h1><p>{failure|| (profile?'Esta conta está desativada.':'Aguardando perfil de acesso. Se necessário, solicite a ativação ao administrador.')}</p><button onClick={signOut}>Sair</button></div></div>
  return <div className={'shell '+(compact?'compact':'')}>
@@ -156,11 +158,9 @@ function App(){
   {selected&&<Details id={selected} key={selected} revision={revision} people={people} profile={profile} can={can} online={online} close={()=>setSelected(null)} move={move} refresh={refresh}/>}
  </div>
 }
-function Login(){
+function Login({recovery=false,onSaved}:{recovery?:boolean;onSaved?:()=>void}){
  const [error,setError]=useState('')
  const [busy,setBusy]=useState(false)
- const [recovery,setRecovery]=useState(location.hash.includes('type=recovery'))
- useEffect(()=>{const listener=client?.auth.onAuthStateChange(event=>{if(event==='PASSWORD_RECOVERY')setRecovery(true)});return ()=>listener?.data.subscription.unsubscribe()},[])
  async function submit(e:FormEvent<HTMLFormElement>){
   e.preventDefault();if(!client)return
   setBusy(true);setError('')
@@ -168,7 +168,7 @@ function Login(){
   const password=String(form.get('password'))
   const result=recovery?await client.auth.updateUser({password}):await client.auth.signInWithPassword({email:String(form.get('email')),password})
   if(result.error)setError(result.error.message)
-  else if(recovery)setRecovery(false)
+  else if(recovery)onSaved?.()
   setBusy(false)
  }
  return <div className="login"><form className="login-panel" onSubmit={submit}><img src={logo} alt="EcoSimple"/><h1>{recovery?'Definir senha':'Kanban de produção'}</h1><p>Acesse sua conta Ecosimple.</p>
@@ -244,3 +244,4 @@ function Orders({filters,revision,near,open}:{filters:FilterValues;revision:numb
  })}</tbody></table>{!page.total&&<p className="empty">Nenhum pedido encontrado.</p>}</div><div className="pager"><button disabled={!offset||loading} onClick={()=>setOffset(n=>n-30)}><ChevronLeft size={16}/>Anterior</button><span>{page.total?offset+1:0}–{Math.min(offset+30,page.total)} de {page.total}</span><button disabled={offset+30>=page.total||loading} onClick={()=>setOffset(n=>n+30)}>Próxima<ChevronRight size={16}/></button></div></div>
 }
 createRoot(document.getElementById('root')!).render(<App/>)
+

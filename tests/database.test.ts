@@ -67,6 +67,21 @@ test('migrações, permissões, fluxo e indicadores',async()=>{
   await ok('start',{finishing:'SEM'});await move('EXPEDIÇÃO')
   const cycles=await db.query("select count(*) total from order_stage_cycles where order_id=$1 and stage='SEPARAÇÃO'",[id])
   assert.equal(Number(cycles.rows[0].total),3)
+  await db.exec(`reset role;
+   with inserted as (
+    insert into production_orders(op_number,pedido,cliente,artigo,sit,cor,metros,delivery_date,original_delivery_date,created_by)
+    select '555' || n,'TEST','Teste','Teste','0','0',1,'2099-01-01','2099-01-01','${admin}'
+    from generate_series(1,1000) n returning id
+   ) insert into order_stage_cycles(order_id,stage,cycle_number,entered_at,entered_by,status)
+     select id,'PCP',1,now(),'${admin}','AGUARDANDO' from inserted;
+   set role authenticated;`)
+  const first=(await db.query("select eco_orders('{\"stage\":\"PCP\"}',0,24) result")).rows[0].result
+  const second=(await db.query("select eco_orders('{\"stage\":\"PCP\"}',24,24) result")).rows[0].result
+  assert.equal(first.total,1001)
+  assert.equal(first.rows.length,24)
+  assert.equal(second.rows.length,24)
+  assert.ok(second.rows.every(o=>first.rows.every(p=>p.id!==o.id)))
  }finally{await db.close()}
 })
+
 
