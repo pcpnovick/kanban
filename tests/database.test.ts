@@ -63,6 +63,19 @@ test('migrações, permissões, fluxo e indicadores',async()=>{
   const stats=(await db.query('select eco_indicators(null,null) result')).rows[0].result
   assert.equal(stats.summary.Concluídas,1);assert.equal(stats.summary['Metros concluídos'],10.5)
   assert.equal(stats.summary['Conclusão no prazo (%)'],100)
+  const shipping=async(filter={})=>(await db.query('select eco_orders($1,0,24) result',[JSON.stringify({stage:'EXPEDIÇÃO',shippingPeriod:'30',...filter})])).rows[0].result
+  assert.equal((await shipping()).total,1)
+  assert.equal((await shipping({hideDone:true})).total,0)
+  await db.exec("reset role")
+  await db.query("update production_orders set completed_at=(((now() at time zone 'America/Sao_Paulo')::date - 45)::timestamp at time zone 'America/Sao_Paulo') where id=$1",[id])
+  await db.exec("set role authenticated")
+  assert.equal((await shipping()).total,0)
+  assert.equal((await shipping({shippingPeriod:'60'})).total,1)
+  assert.equal((await shipping({shippingPeriod:'all'})).total,1)
+  const localDate=(await db.query("select ((now() at time zone 'America/Sao_Paulo')::date - 45)::text as local_day")).rows[0].local_day
+  assert.equal((await shipping({shippingPeriod:'custom',shippingFrom:localDate,shippingTo:localDate})).total,1)
+  assert.equal((await shipping({shippingPeriod:'custom',shippingFrom:'',shippingTo:''})).total,0)
+  assert.equal((await shipping({shippingPeriod:'all',search:'missing'})).total,0)
   await move('SALA DE PANO','Reabrir para inspeção')
   await ok('start',{finishing:'SEM'});await move('EXPEDIÇÃO')
   const cycles=await db.query("select count(*) total from order_stage_cycles where order_id=$1 and stage='SEPARAÇÃO'",[id])
@@ -77,11 +90,14 @@ test('migrações, permissões, fluxo e indicadores',async()=>{
    set role authenticated;`)
   const first=(await db.query("select eco_orders('{\"stage\":\"PCP\"}',0,24) result")).rows[0].result
   const second=(await db.query("select eco_orders('{\"stage\":\"PCP\"}',24,24) result")).rows[0].result
+  const production=(await db.query('select eco_orders($1,0,24) result',[JSON.stringify({stage:'PCP',shippingPeriod:'30'})])).rows[0].result
+  assert.equal(production.total,1001)
   assert.equal(first.total,1001)
   assert.equal(first.rows.length,24)
   assert.equal(second.rows.length,24)
   assert.ok(second.rows.every(o=>first.rows.every(p=>p.id!==o.id)))
  }finally{await db.close()}
 })
+
 
 

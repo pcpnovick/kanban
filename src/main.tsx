@@ -16,7 +16,7 @@ type Route=typeof routes[number][0]
 export type FilterValues=Record<string,string|boolean>
 export type OrderPage={rows:Order[];total:number;open:number;metros:number;late:number}
 export type Person={id:string;full_name:string}
-const initialFilters={hideDone:true,sort:'deadline',dateField:'delivery_date'}
+const initialFilters={hideDone:false,sort:'deadline',dateField:'delivery_date'}
 const logo=import.meta.env.BASE_URL+'ECOSIMPLE.png'
 const client=db
 
@@ -32,6 +32,7 @@ function App(){
  const [compact,setCompact]=useState(false)
  const [draft,setDraft]=useState<FilterValues>(initialFilters)
  const [filters,setFilters]=useState<FilterValues>(initialFilters)
+ const [shipping,setShipping]=useState({period:'30',from:'',to:''})
  const [advanced,setAdvanced]=useState(false)
  const [revision,setRevision]=useState(0)
  const [selected,setSelected]=useState<string|null>(null)
@@ -88,14 +89,14 @@ function App(){
   const reason=returning?window.prompt(order.completed_at?'Justificativa da reabertura':'Justificativa do retrabalho'):null
   if(returning&&!reason?.trim()) return
   setFailure('');setNotice('')
-  try{await rpc('eco_action',{p_id:order.id,p_version:order.version,p_action:'move',p_data:{stage,reason}});setNotice('OP movimentada.')}
+  try{await rpc('eco_action',{p_id:order.id,p_version:order.version,p_action:'move',p_data:{stage,reason}});setNotice('OP movimentada.'+(stage==='EXPEDIÇÃO' && (filters.hideDone || shipping.period!=='30' || Object.keys(filters).some(key=>!['hideDone','sort','dateField'].includes(key)&&filters[key]))?' Os filtros ativos podem deixar o card fora dos resultados da Expedição.':''))}
   catch(error){setFailure(message(error))}
   finally{refresh()}
  }
  function go(next:Route){
   setRoute(next);setAdvanced(false);setFailure('');setNotice('');setSelected(null)
-  const base={...initialFilters,hideDone:next==='Kanban'}
-  setDraft(base);setFilters(base)
+  const base={...initialFilters,hideDone:false}
+  setDraft(base);setFilters(base);setShipping({period:'30',from:'',to:''})
  }
  async function exportOrders(format:'csv'|'xlsx'){
   setExporting(true);setFailure('')
@@ -139,14 +140,14 @@ function App(){
       <label className="search"><Search size={17}/><input aria-label="Pesquisar OPs" placeholder="Buscar por OP, pedido, cliente ou artigo" value={String(draft.search??'')} onChange={event=>setDraft({...draft,search:event.target.value})}/></label>
       <button type="button" onClick={()=>setAdvanced(!advanced)} aria-expanded={advanced}><Filter size={16}/> Filtros</button>
       <button type="submit">Aplicar</button>
-      <button type="button" onClick={()=>{const base={...initialFilters,hideDone:route==='Kanban'};setDraft(base);setFilters(base)}}>Limpar filtros</button>
+      <button type="button" onClick={()=>{const base={...initialFilters,hideDone:false};setDraft(base);setFilters(base);setShipping({period:'30',from:'',to:''})}}>Limpar filtros</button>
       {route==='Pedidos'&&<><button type="button" disabled={exporting} onClick={()=>exportOrders('csv')}>Exportar CSV</button><button type="button" disabled={exporting} onClick={()=>exportOrders('xlsx')}>Excel</button></>}
       {advanced&&<Filters draft={draft} setDraft={setDraft} people={people}/>}
       <div className="toolbar-bottom"><label><input type="checkbox" checked={Boolean(filters.hideDone)} onChange={e=>{setFilters({...filters,hideDone:e.target.checked});setDraft({...draft,hideDone:e.target.checked})}}/> Ocultar concluídas</label>
       <label>Ordenar por <select value={String(filters.sort)} onChange={e=>{setFilters({...filters,sort:e.target.value});setDraft({...draft,sort:e.target.value})}}><option value="deadline">Prazo de entrega</option><option value="priority">Prioridade</option><option value="entered">Entrada no setor</option></select></label></div>
      </form>
      {route==='Kanban'?<DndContext sensors={sensors} onDragEnd={({active,over})=>{if(over&&stages.includes(over.id as Stage)) void move(active.data.current?.order as Order,over.id as Stage)}}>
-      <div className="board">{stages.filter(stage=>!filters.stage||filters.stage===stage).map(stage=><Column key={stage} stage={stage} filters={filters} revision={revision} near={near} open={setSelected} canMove={can(stage,'move')&&online}/>)}</div>
+      <div className="board">{stages.filter(stage=>!filters.stage||filters.stage===stage).map(stage=><Column key={stage} stage={stage} filters={stage==='EXPEDIÇÃO'?{...filters,shippingPeriod:shipping.period,shippingFrom:shipping.from,shippingTo:shipping.to}:filters} shipping={shipping} setShipping={setShipping} revision={revision} near={near} open={setSelected} canMove={can(stage,'move')&&online}/>)}</div>
      </DndContext>:<Orders filters={filters} revision={revision} near={near} open={setSelected}/>}
     </>}
     {route==='Importar OP'&&canImport&&<ImportOrders online={online} onImported={refresh}/>}
@@ -202,20 +203,22 @@ function useOrders(filters:FilterValues,revision:number,offset:number,limit:numb
  },[key,revision,offset,limit])
  return {page,error,loading}
 }
-function Column({stage,filters,revision,near,open,canMove}:{stage:Stage;filters:FilterValues;revision:number;near:number;open:(id:string)=>void;canMove:boolean}){
+function Column({stage,filters,revision,near,open,canMove,shipping,setShipping}:{shipping:{period:string;from:string;to:string};setShipping:(value:{period:string;from:string;to:string})=>void;stage:Stage;filters:FilterValues;revision:number;near:number;open:(id:string)=>void;canMove:boolean}){
  const {setNodeRef,isOver}=useDroppable({id:stage})
- const [limit,setLimit]=useState(24)
- const {page,error,loading}=useOrders({...filters,stage},revision,0,limit)
+ const [offset,setOffset]=useState(0)
+ const filterKey=JSON.stringify(filters)
+ useEffect(()=>setOffset(0),[filterKey,revision])
+ const {page,error,loading}=useOrders({...filters,stage},revision,offset,24)
  return <section ref={setNodeRef} className={'column '+(isOver?'over':'')} aria-label={stage}>
-  <div className="column-head"><div><span className="stage-dot"/><h2>{stage}</h2><span className="count">{page?.open??'—'}</span></div>
-  <div><span>{metres(page?.metros??0)} m em aberto</span><span className={page?.late?'text-late':''}>{page?.late??0} atrasadas</span></div></div>
+  <div className="column-head"><div><span className="stage-dot"/><h2>{stage}</h2><span className="count">{(stage==='EXPEDIÇÃO'?page?.total:page?.open)??'—'}</span></div>
+  {stage==='EXPEDIÇÃO'&&<div className="shipping-filter"><label>Data de conclusão<select value={shipping.period} onChange={e=>setShipping({...shipping,period:e.target.value})}>{['7','15','30','60','90'].map(days=><option key={days} value={days}>Últimos {days} dias</option>)}<option value="all">Todas as OPs</option><option value="custom">Período personalizado</option></select></label>{shipping.period==='custom'&&<><label>Conclusão inicial<input type="date" value={shipping.from} max={shipping.to||undefined} onChange={e=>setShipping({...shipping,from:e.target.value})}/></label><label>Conclusão final<input type="date" min={shipping.from||undefined} value={shipping.to} onChange={e=>setShipping({...shipping,to:e.target.value})}/></label></>}</div>}
+  <div><span>{stage==='EXPEDIÇÃO'?String(page?.total??0)+' concluídas no período':metres(page?.metros??0)+' m em aberto'}</span><span className={page?.late?'text-late':''}>{page?.late??0} atrasadas</span></div></div>
   <div className="column-body">
    {error&&<p className="alert">{error}</p>}
    {!page&&loading&&<p className="empty">Carregando…</p>}
    {page?.rows.length===0&&!loading&&<p className="empty">Nenhuma OP nesta etapa</p>}
    {page?.rows.map(order=><Card key={order.id} order={order} near={near} open={open} canMove={canMove}/>)}
-   {page&&page.total>page.rows.length&&limit<250&&<button onClick={()=>setLimit(n=>Math.min(n+24,250))} disabled={loading}>Carregar mais</button>}
-   {page&&page.total>250&&limit>=250&&<p className="empty">Use Pedidos para consultar as demais OPs.</p>}
+   {page&&page.total>24&&<div className="pager"><button disabled={!offset||loading} onClick={()=>setOffset(n=>Math.max(0,n-24))}>Anterior</button><span>{offset+1}–{Math.min(offset+24,page.total)} de {page.total}</span><button disabled={offset+24>=page.total||loading} onClick={()=>setOffset(n=>n+24)}>Próxima</button></div>}
   </div>
  </section>
 }
