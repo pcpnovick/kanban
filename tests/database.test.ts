@@ -8,7 +8,7 @@ test('migrações, permissões, fluxo e indicadores',async()=>{
  const db=new PGlite({extensions:{pg_trgm}})
  try{
   await db.exec(`
-   create role anon;create role authenticated;create schema auth;create schema storage;create schema extensions;
+   create role anon;create role authenticated;create role service_role;create schema auth;create schema storage;create schema extensions;
    grant usage on schema auth,storage to authenticated;
    create table auth.users(id uuid primary key);
    create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
@@ -96,6 +96,44 @@ test('migrações, permissões, fluxo e indicadores',async()=>{
   assert.equal(first.rows.length,24)
   assert.equal(second.rows.length,24)
   assert.ok(second.rows.every(o=>first.rows.every(p=>p.id!==o.id)))
+
+  const syncPath=admin+'/integracao.pdf'
+  await db.exec(`reset role; update ecosimple_private.review_integration_settings
+   set enqueue_enabled=true,dispatch_enabled=true,dry_run=false,backfill_enabled=true;
+   insert into storage.objects(name,bucket_id) values('${syncPath}','ecosimple-orders'); set role authenticated;`)
+  const integrated={...row,op_number:'000000000000001'}
+  await db.query('select eco_confirm_import($1,$2,$3,$4,$5)', ['integracao.pdf','b'.repeat(64),syncPath,
+    JSON.stringify([integrated,{...row,op_number:'erro'}]),2])
+  await assert.rejects(db.query('select eco_review_claim()'),/permission denied/)
+  await db.exec('reset role; set role service_role')
+  const leased=(await db.query('select eco_review_claim() job')).rows[0].job
+  assert.equal(JSON.parse(leased.manifest_wire).items.length,1)
+  assert.equal(JSON.parse(leased.manifest_wire).items[0].codigo_barras,integrated.op_number)
+  assert.equal((await db.query('select eco_review_claim() job')).rows[0].job,null)
+  const finish='select eco_review_finish($1,$2,$3,$4,$5) finished'
+  assert.equal((await db.query(finish,[leased.id,crypto.randomUUID(),'retry','NETWORK',null])).rows[0].finished,false)
+  assert.equal((await db.query(finish,[leased.id,leased.lease_token,'retry','NETWORK',null])).rows[0].finished,true)
+  await db.exec('reset role; set role authenticated')
+  const filter=JSON.stringify({code:integrated.op_number})
+  const history=(await db.query('select eco_review_history() data')).rows[0].data
+  assert.equal(history.rows[0].state,'retry')
+  const selection=(await db.query('select eco_review_backfill_preview($1) data',[filter])).rows[0].data
+  assert.equal(selection.total,1)
+  const approval=(await db.query('select eco_review_backfill_prepare($1,$2,$3) data',
+    [filter,[selection.rows[0].order_id],'Teste de seleção'])).rows[0].data
+  const queued=(await db.query('select eco_review_backfill_confirm($1) events',[approval.id])).rows[0].events
+  assert.equal(queued.length,1)
+  assert.deepEqual((await db.query('select eco_review_backfill_confirm($1) events',[approval.id])).rows[0].events,queued)
+  await db.exec(`reset role;
+   create function ecosimple_private.test_abort_import() returns trigger language plpgsql as $$begin raise exception 'INJECTED'; end$$;
+   create trigger test_abort_import before insert on ecosimple_private.review_import_retries
+   for each row execute function ecosimple_private.test_abort_import();
+   insert into storage.objects(name,bucket_id) values('${admin}/atomic.pdf','ecosimple-orders'); set role authenticated;`)
+  await assert.rejects(db.query('select eco_confirm_import($1,$2,$3,$4,$5)', ['atomic.pdf','c'.repeat(64),admin+'/atomic.pdf',
+    JSON.stringify([{...integrated,op_number:'000000000000002'}]),1]),/INJECTED/)
+  await db.exec('reset role')
+  assert.equal((await db.query("select count(*)::int total from public.production_orders where op_number='000000000000002'")).rows[0].total,0)
+  assert.equal((await db.query("select count(*)::int total from ecosimple_private.integration_outbox where pdf_hash=repeat('c',64)")).rows[0].total,0)
  }finally{await db.close()}
 })
 

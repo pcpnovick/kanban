@@ -150,7 +150,7 @@ function App(){
       <div className="board">{stages.filter(stage=>!filters.stage||filters.stage===stage).map(stage=><Column key={stage} stage={stage} filters={stage==='EXPEDIÇÃO'?{...filters,shippingPeriod:shipping.period,shippingFrom:shipping.from,shippingTo:shipping.to}:filters} shipping={shipping} setShipping={setShipping} revision={revision} near={near} open={setSelected} canMove={can(stage,'move')&&online}/>)}</div>
      </DndContext>:<Orders filters={filters} revision={revision} near={near} open={setSelected}/>}
     </>}
-    {route==='Importar OP'&&canImport&&<ImportOrders online={online} onImported={refresh}/>}
+    {route==='Importar OP'&&canImport&&<ImportOrders online={online} onImported={refresh} admin={canAdmin}/>}
     {route==='Indicadores'&&<Indicators revision={revision}/>}
     {route==='Histórico'&&<HistoryView people={people} revision={revision} open={setSelected}/>}
     {route==='Administração'&&canAdmin&&<Admin me={profile} near={near} refresh={refresh}/>}

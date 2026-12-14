@@ -6,3 +6,6 @@ enable_signup = false
 
 [functions.ecosimple-admin]
 verify_jwt = false
+
+[functions.sync-revisao]
+verify_jwt = false
