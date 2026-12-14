@@ -124,6 +124,21 @@ test('migrações, permissões, fluxo e indicadores',async()=>{
   const queued=(await db.query('select eco_review_backfill_confirm($1) events',[approval.id])).rows[0].events
   assert.equal(queued.length,1)
   assert.deepEqual((await db.query('select eco_review_backfill_confirm($1) events',[approval.id])).rows[0].events,queued)
+  await db.exec('reset role; set role service_role')
+  const backfill=(await db.query('select eco_review_claim() job')).rows[0].job
+  assert.equal(backfill.id,queued[0])
+  await db.query("reset role")
+  await db.query("update ecosimple_private.integration_outbox set lease_until=now()-interval '1 second' where id=$1",[backfill.id])
+  await db.exec('set role service_role')
+  const reclaimed=(await db.query('select eco_review_claim() job')).rows[0].job
+  assert.equal(reclaimed.id,backfill.id)
+  assert.notEqual(reclaimed.lease_token,backfill.lease_token)
+  assert.equal((await db.query(finish,[backfill.id,backfill.lease_token,'retry','NETWORK',null])).rows[0].finished,false)
+  assert.equal((await db.query(finish,[reclaimed.id,reclaimed.lease_token,'dead_letter','HTTP_401',null])).rows[0].finished,true)
+  await db.query('select eco_review_monitor()')
+  await db.exec('reset role; set role authenticated')
+  assert.deepEqual((await db.query('select eco_review_health() health')).rows[0].health.alerts,['CREDENTIALS','DEAD_LETTER'])
+  await assert.rejects(db.query('select eco_review_monitor()'),/permission denied/)
   await db.exec(`reset role;
    create function ecosimple_private.test_abort_import() returns trigger language plpgsql as $$begin raise exception 'INJECTED'; end$$;
    create trigger test_abort_import before insert on ecosimple_private.review_import_retries

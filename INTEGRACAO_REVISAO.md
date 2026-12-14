@@ -98,3 +98,11 @@ Os quatro PDFs privados confirmaram 31 peças, 16 páginas, 1.319,50 m, duas pe�
 - Rodar falhas HTTP reais, Cron interrompido, timeout, queda do worker, lease vencido, concorrência com importação manual e solicitação PCP, restauração de backup e reconciliação com as pilhas reais.
 - Homologar o Cron de alertas e definir o encaminhamento dos alertas persistidos para o canal de suporte. O administrador já pode exportar a página filtrada de eventos em CSV. A reconciliação consolidada entre os bancos ainda precisa ser homologada.
 - Aprovar com o PCP o tratamento das pendências históricas sem original e a retenção dos manifestos, tentativas e recibos. Autorizar separadamente a implantação em produção e a carga inicial.
+
+### Arquivos do Kanban
+
+- Interface: `src/import.tsx`, `src/main.tsx`, `src/review-integration.tsx`.
+- Migrations: `supabase/migrations/20261214000100_review_integration_queue.sql`, `20261214000200_review_integration_operations.sql`, `20261214000300_review_enqueue_on_confirmation.sql`, `20261214000400_review_integration_monitoring.sql`.
+- Edge: `supabase/config.toml`, `supabase/functions/sync-revisao/index.ts`, `supabase/functions/_shared/review-wire.ts`.
+- Testes: `playwright.config.ts`, `tests/browser/review-integration.spec.ts`, `tests/database.test.ts`, `tests/review-wire.test.ts`, `tests/benchmark-integration.mjs`.
+- Operação: `INTEGRACAO_REVISAO.md`.
