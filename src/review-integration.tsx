@@ -7,7 +7,7 @@ const states:Record<string,string>={pending:'Pendente',processing:'Sincronizando
 type Event={id:string;file_name:string;created_at:string;state:string;attempts:number;detected_count:number;created_count:number;
  duplicate_count:number;error_count:number;error_code?:string;receipt?:{counts:Record<string,number>;items:{codigo_barras:string;outcome:string;reason?:string}[]}}
 type History={settings:{enqueue_enabled:boolean;dispatch_enabled:boolean;backfill_enabled:boolean;dry_run:boolean};rows:Event[]}
-type Health={states:Record<string,number>;oldest_pending?:string;last_success?:string;last_claim?:string;
+type Health={states:Record<string,number>;alerts:string[];oldest_pending?:string;last_success?:string;last_claim?:string;
  pending:{source_import_id:string;codigo_barras:string;reason:string;file_name:string}[]}
 type Candidate={order_id:string;op:string;stage:string;operational_status:string;meters:number;file_name?:string;eligible:boolean}
 type Preview={total:number;meters:number;rows:Candidate[]}
@@ -75,6 +75,7 @@ export function ReviewIntegration({admin,refreshToken,onEnabled}:{admin:boolean;
  {health.oldest_pending&&<p>Envio mais antigo · {new Date(health.oldest_pending).toLocaleString('pt-BR')}
  {Date.now()-Date.parse(health.oldest_pending)>300000&&' · Mais de cinco minutos na fila'}</p>}
  {health.last_success&&<p>Último envio confirmado · {new Date(health.last_success).toLocaleString('pt-BR')}</p>}
+ {!!health.alerts.length&&<p role="alert">Alertas ativos · {health.alerts.join(' · ')}</p>}
  {!!health.pending.length&&<ul>{health.pending.map(item=><li key={`${item.source_import_id}/${item.codigo_barras}/${item.reason}`}>
   {item.file_name} · {item.codigo_barras} · {item.reason}
  </li>)}</ul>}</>}

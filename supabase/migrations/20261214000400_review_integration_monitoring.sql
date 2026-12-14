@@ -1,3 +1,38 @@
+create table ecosimple_private.review_alerts (
+  id bigint generated always as identity primary key,
+  code text not null,
+  opened_at timestamptz not null default now(),
+  cleared_at timestamptz
+);
+create unique index review_open_alert_idx on ecosimple_private.review_alerts(code) where cleared_at is null;
+alter table ecosimple_private.review_alerts enable row level security;
+revoke all on ecosimple_private.review_alerts from public,anon,authenticated,service_role;
+
+create function public.eco_review_monitor() returns void
+language plpgsql security definer set search_path='' as $$
+declare flags ecosimple_private.review_integration_settings; active_codes text[]:='{}'; active_code text;
+begin
+  if not pg_try_advisory_xact_lock(611011,2) then return; end if;
+  select * into strict flags from ecosimple_private.review_integration_settings;
+  if flags.dispatch_enabled and not flags.dry_run then
+    if flags.last_worker_at is null or flags.last_worker_at<now()-interval '5 minutes' then active_codes:=array_append(active_codes,'WORKER_INACTIVE'); end if;
+    if exists(select from ecosimple_private.integration_outbox where state in ('pending','retry','processing') and created_at<now()-interval '5 minutes') then
+      active_codes:=array_append(active_codes,'QUEUE_DELAY');
+    end if;
+  end if;
+  if exists(select from ecosimple_private.integration_outbox where state='dead_letter') then active_codes:=array_append(active_codes,'DEAD_LETTER'); end if;
+  if exists(select from ecosimple_private.integration_outbox where state='dead_letter' and error_code in ('HTTP_401','HTTP_403')) then
+    active_codes:=array_append(active_codes,'CREDENTIALS');
+  end if;
+  if exists(select from ecosimple_private.integration_outbox where state='conflict') then active_codes:=array_append(active_codes,'CONFLICT'); end if;
+  update ecosimple_private.review_alerts a set cleared_at=now() where a.cleared_at is null and not(a.code=any(active_codes));
+  foreach active_code in array active_codes loop
+    insert into ecosimple_private.review_alerts(code) values(active_code) on conflict(code) where cleared_at is null do nothing;
+  end loop;
+end $$;
+revoke all on function public.eco_review_monitor() from public,anon,authenticated;
+grant execute on function public.eco_review_monitor() to service_role;
+
 create function public.eco_review_health() returns jsonb
 language plpgsql stable security definer set search_path='' as $$
 begin
@@ -8,6 +43,7 @@ begin
     'oldest_pending',(select min(created_at) from ecosimple_private.integration_outbox where state in ('pending','retry','processing')),
     'last_success',(select max(synced_at) from ecosimple_private.integration_outbox where state='synced'),
     'last_claim',(select max(occurred_at) from ecosimple_private.integration_attempts where action='claim'),
+    'alerts',(select coalesce(jsonb_agg(code order by code),'[]') from ecosimple_private.review_alerts where cleared_at is null),
     'pending',(select coalesce(jsonb_agg(to_jsonb(p)),'[]') from (
       select x.source_import_id,x.codigo_barras,x.reason,i.file_name,x.created_at
       from ecosimple_private.review_integration_pending x join public.order_imports i on i.id=x.source_import_id

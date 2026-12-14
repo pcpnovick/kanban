@@ -55,6 +55,7 @@ select cron.schedule('ecosimple-review-sync', '* * * * *', $job$
     timeout_milliseconds := 110000
   );
 $job$);
+select cron.schedule('ecosimple-review-health', '* * * * *', 'select public.eco_review_monitor()');
 ```
 
 5. Com as flags desligadas, verificar o login, a importação manual da Revisão e o Kanban normal. Em homologação, ativar `enqueue` e `dispatch`, desligar a simulação, enviar os quatro PDFs e reconciliar por `event_id`, hashes, recibos e peças. Testar parada e retomada do Cron, conflito em peça existente e resposta perdida. Homologar com PCP antes de solicitar autorização e janela de implantação oficial. Liberar carga histórica em fase posterior.
@@ -67,6 +68,20 @@ O Kanban V1 continua chamando `eco_confirm_import` com a assinatura original. A 
 Executar `pnpm test` e `pnpm build` em ambos. No Kanban, `node tests/benchmark-integration.mjs` mede a confirmação SQL em duas bases PGlite com 100 mil OPs sintéticas. Na Revisão, definir `TEST_KANBAN_REPO` e `TEST_INTEGRATION_PDFS` para os caminhos privados e executar `node --experimental-strip-types --test tests/kanban-integration.test.mjs`. Esse teste usa dois bancos SQL separados, os parsers reais, HMAC e quatro PDFs privados, com Storage representado por metadados locais. A validação das pilhas reais deve cobrir o restante da matriz V1.1.
 
 ### Medições e evidências locais
+
+O inventário em leitura identificou `main` como branch padrão do Kanban e `codex/revisao-v1` como padrão da Revisão. Os bancos oficiais usam Postgres 17.11 e 17.12, respectivamente, ambos em `us-east-1`, com buckets privados. Os Advisors de produção foram consultados antes da implantação, portanto os resultados descrevem a V1 existente.
+
+| Advisor da V1 | Kanban | Revisão |
+| --- | ---: | ---: |
+| RPC `SECURITY DEFINER` executável por usuário autenticado | 5 | 31 |
+| Proteção de senhas vazadas | 1 | 1 |
+| Tabela com RLS habilitada e sem policy | 0 | 7 |
+| FK sem índice de cobertura | 15 | 22 |
+| Índice sem uso observado | 14 | 13 |
+| Avaliação de função auth em policy por linha | 3 | 0 |
+| Múltiplas policies permissivas | 0 | 8 |
+
+As RPCs humanas expostas continuam responsáveis pela autorização, e as tabelas técnicas ficam privadas com RLS habilitada e sem policies públicas. Os achados existentes precisam de revisão na homologação e não motivaram alterações no ambiente oficial.
 
 | Confirmação SQL | P50 | P95 | P99 |
 | --- | ---: | ---: | ---: |
@@ -81,5 +96,5 @@ Os quatro PDFs privados confirmaram 31 peças, 16 páginas, 1.319,50 m, duas pe�
 
 - Conferir as duas pilhas isoladas, configuração e custos reais, Advisors, limites de Edge e verificação de navegador para o fluxo novo.
 - Rodar falhas HTTP reais, Cron interrompido, timeout, queda do worker, lease vencido, concorrência com importação manual e solicitação PCP, restauração de backup e reconciliação com as pilhas reais.
-- Operacionalizar alertas independentes do navegador. O administrador já pode exportar a página filtrada de eventos em CSV. A reconciliação consolidada entre os bancos ainda precisa ser homologada.
+- Homologar o Cron de alertas e definir o encaminhamento dos alertas persistidos para o canal de suporte. O administrador já pode exportar a página filtrada de eventos em CSV. A reconciliação consolidada entre os bancos ainda precisa ser homologada.
 - Aprovar com o PCP o tratamento das pendências históricas sem original e a retenção dos manifestos, tentativas e recibos. Autorizar separadamente a implantação em produção e a carga inicial.

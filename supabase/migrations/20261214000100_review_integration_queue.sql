@@ -3,7 +3,8 @@ create table ecosimple_private.review_integration_settings (
   enqueue_enabled boolean not null default false,
   dispatch_enabled boolean not null default false,
   backfill_enabled boolean not null default false,
-  dry_run boolean not null default true
+  dry_run boolean not null default true,
+  last_worker_at timestamptz
 );
 insert into ecosimple_private.review_integration_settings default values;
 
@@ -62,6 +63,8 @@ create function public.eco_review_claim()
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare job ecosimple_private.integration_outbox;
 begin
+  update ecosimple_private.review_integration_settings set last_worker_at=now()
+  where last_worker_at is null or last_worker_at<now()-interval '30 seconds';
   if not exists(select from ecosimple_private.review_integration_settings where dispatch_enabled and not dry_run) then return null; end if;
   -- A single global worker slot keeps parsing bounded across concurrent Cron calls.
   if not pg_try_advisory_xact_lock(611011,1) then return null; end if;

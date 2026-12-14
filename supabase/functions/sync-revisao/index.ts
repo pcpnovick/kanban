@@ -5,6 +5,26 @@ const env = (name: string) => Deno.env.get(name) ?? '';
 type Job = { id:string; lease_token:string; manifest_wire:string; manifest_hash:string; pdf_hash:string; storage_path:string };
 const response = (status: number, body: unknown) => Response.json(body, {status});
 
+function validReceipt(value:unknown,job:Job) {
+  if (!value || typeof value!=='object') return false;
+  const result=value as {event_id:string;manifest_hash:string;pdf_hash:string;state:string;
+    counts:Record<string,number>;items:{source_order_id:string;codigo_barras:string;outcome:string}[]};
+  const expected=JSON.parse(job.manifest_wire).items as {source_order_id:string;codigo_barras:string}[];
+  const ids=new Map(expected.map(item=>[item.source_order_id,item.codigo_barras]));
+  if (result.event_id!==job.id || result.manifest_hash!==job.manifest_hash || result.pdf_hash!==job.pdf_hash ||
+    !['synced','conflict'].includes(result.state) || !Array.isArray(result.items) || result.items.length!==ids.size || !result.counts) return false;
+  const totals={inserted:0,identical:0,conflict:0,skipped:0,pending:0};
+  for (const item of result.items) {
+    if (!item || !Object.hasOwn(totals,item.outcome) || ids.get(item.source_order_id)!==item.codigo_barras || !ids.delete(item.source_order_id)) return false;
+    totals[item.outcome as keyof typeof totals]++;
+  }
+  const numbers=result.counts;
+  return ids.size===0 && numbers.novas===totals.inserted && numbers.iguais===totals.identical &&
+    numbers.conflitos===totals.conflict && numbers.omitidas===totals.skipped && numbers.pendentes===totals.pending &&
+    typeof numbers.metros_novos==='number' && Number.isFinite(numbers.metros_novos) && numbers.metros_novos>=0 &&
+    result.state===(totals.conflict||totals.pending?'conflict':'synced');
+}
+
 Deno.serve(async request => {
   if (request.method !== 'POST') return response(405,{error:'METHOD'});
   const token = env('REVIEW_CRON_TOKEN');
@@ -49,11 +69,7 @@ Deno.serve(async request => {
         }});
         if (result.ok) {
           const value=await result.json();
-          const expected=JSON.parse(job.manifest_wire).items as {source_order_id:string}[];
-          const ids=new Set(expected.map(item=>item.source_order_id));
-          if (value.event_id!==job.id || value.manifest_hash!==job.manifest_hash || value.pdf_hash!==job.pdf_hash ||
-            !['synced','conflict'].includes(value.state) || !Array.isArray(value.items) || value.items.length!==ids.size ||
-            !value.items.every((item:{source_order_id:string})=>ids.delete(item.source_order_id))) {
+          if (!validReceipt(value,job)) {
             state='dead_letter'; code='INVALID_RECEIPT';
           } else { state=value.state; receipt=value; code=null; }
         } else if (result.status===429 || result.status===408 || result.status>=500) {
